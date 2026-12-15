@@ -56,3 +56,21 @@ letters around it, the pond mirrors the hero and the moon, and splashes pop as `
 - Live: `rain-gate.html` (WASD to walk, wheel to zoom, click for sound). `?name=...` sets the name tag.
 - Film: `node tools/film.mjs --seconds 22 --out out/rain-gate.mp4` (needs Node 22+, ffmpeg, Chrome, and
   `~/pixel-splats/tools/chrome.mjs`).
+
+## Koi Pond (`koi-pond.html`)
+
+[![Koi Pond](media/koi-pond-still.jpg)](media/koi-pond-preview.mp4)
+
+Preview clip: [`media/koi-pond-preview.mp4`](media/koi-pond-preview.mp4) (20 s loop, 540p, with sound).
+
+A top-down koi pond drawn entirely as short tilted dashes: one dash per grid cell, coloured by what is under it and
+turned to follow the ripples, the fish body or the lily pad veins. Plain WebGL2, no libraries, two passes (scene per
+cell, then dashes). Four koi swim hand-drawn closed paths with a travelling tail wave and floor shadows, lily pads bob,
+lotus flowers open, a dragonfly lands and leaves, willow strands sway, and the light cycles day, golden hour, dusk with
+fireflies and back to day so the 20 s loop is seamless. The bottom panel shows the page's own source, scrolling to the
+part that drives what is on screen.
+
+- Live: `koi-pond.html`
+- Film: `node tools/film.mjs --page koi-pond.html --w 1080 --h 1920 --seconds 20 --out out/koi-pond.mp4`
+- Sound (synthesized, no samples): `python tools/pond_soundtrack.py out/pond.wav`
+

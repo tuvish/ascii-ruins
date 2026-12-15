@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Koi Pond, drawn in dashes</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #07090b; overflow: hidden; }
+  #wrap { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="gl"></canvas><canvas id="ui"></canvas></div>
+<script>
+// Koi pond rendered as a field of short dashes. Every cell of the grid gets one line,
+// coloured by what is under it and turned to follow the water, the fish or the leaf.
+// ?rec&w=1080&h=1920 runs fixed-step for recording (window.__rec).
+const Q = new URLSearchParams(location.search), REC = Q.has('rec');
+const LOOP = 20;                                           // everything loops in 20 s
+const W = REC ? +Q.get('w') || 1080 : 1080, H = REC ? +Q.get('h') || 1920 : 1920;
+const PANEL = Math.round(H * .27), PH = H - PANEL;          // pond on top, code panel below
+const CW = Math.round(W / 118), CH = Math.round(CW * 1.45); // one dash per cell
+const COLS = Math.ceil(W / CW), ROWS = Math.ceil(PH / CH);
+
+const gl = document.getElementById('gl').getContext('webgl2', { preserveDrawingBuffer: true, antialias: false });
+const cvG = gl.canvas, cvU = document.getElementById('ui'), ui = cvU.getContext('2d');
+cvG.width = W; cvG.height = PH; cvU.width = W; cvU.height = PANEL;
+function fit() {
+  const s = REC ? 1 : Math.min(innerWidth / W, innerHeight / H);
+  for (const c of [cvG, cvU]) { c.style.width = W * s + 'px'; c.style.height = c.height * s + 'px'; }
+}
+fit(); addEventListener('resize', fit);
+
+// ── koi: each fish follows a hand-drawn closed path; the spine trails the head by arc length
+// and a travelling wave grows toward the tail. Laps and beats are whole numbers so the
+// 20 s loop is seamless. x is 0..1 across, y is 0..PH/W down.
+const ASP = PH / W;
+const KOI = [
+  { coat: 0, len: .30, wid: .052, depth: .15, laps: 1, beats: 14,
+    path: [[.18, 1.22], [.30, .95], [.36, .62], [.52, .42], [.78, .40], [.92, .60], [.80, .88], [.58, 1.02], [.42, 1.20], [.30, 1.40]] },
+  { coat: 1, len: .25, wid: .046, depth: .05, laps: 1, beats: 16,
+    path: [[.95, .30], [.70, .26], [.45, .34], [.24, .50], [.10, .72], [.20, .95], [.50, .90], [.74, .70], [1.08, .55]] },
+  { coat: 2, len: .22, wid: .040, depth: .55, laps: 1, beats: 18,
+    path: [[.62, 1.30], [.50, 1.05], [.60, .80], [.42, .62], [.20, .70], [.12, 1.00], [.30, 1.25], [.46, 1.42]] },
+  { coat: 3, len: .20, wid: .036, depth: .85, laps: 2, beats: 22,
+    path: [[.80, 1.10], [.66, .92], [.72, .70], [.90, .78], [.95, 1.00]] },
+];
+const NSP = 12;                                            // spine points per fish
+
+function closedCR(pts, n) {                                // closed Catmull-Rom, sampled
+  const out = [];
+  for (let i = 0; i < pts.length; i++) {
+    const p0 = pts[(i - 1 + pts.length) % pts.length], p1 = pts[i], p2 = pts[(i + 1) % pts.length], p3 = pts[(i + 2) % pts.length];
+    for (let k = 0; k < n; k++) {
+      const t = k / n, t2 = t * t, t3 = t2 * t;
+      out.push([0, 1].map(j => .5 * (2 * p1[j] + (-p0[j] + p2[j]) * t + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * t2 + (-p0[j] + 3 * p1[j] - 3 * p2[j] + p3[j]) * t3)));
+    }
+  }
+  return out;
+}
+for (const k of KOI) {                                     // arc-length table for constant speed
+  k.pts = closedCR(k.path, 40); k.acc = [0];
+  for (let i = 1; i <= k.pts.length; i++) {
+    const a = k.pts[i - 1], b = k.pts[i % k.pts.length];
+    k.acc.push(k.acc[i - 1] + Math.hypot(b[0] - a[0], b[1] - a[1]));
+  }
+  k.total = k.acc[k.acc.length - 1];
+}
+function atLen(k, s) {
+  s = ((s % k.total) + k.total) % k.total;
+  let lo = 0, hi = k.acc.length - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (k.acc[m] <= s) lo = m; else hi = m; }
+  const f = (s - k.acc[lo]) / (k.acc[hi] - k.acc[lo] || 1), a = k.pts[lo], b = k.pts[hi % k.pts.length];
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+}
+const spine = new Float32Array(KOI.length * NSP * 2);
+function updateKoi(t) {
+  KOI.forEach((k, f) => {
+    const head = (t / LOOP) * k.laps * k.total, seg = k.len / (NSP - 1);
+    const pts = [];
+    for (let i = 0; i < NSP; i++) pts.push(atLen(k, head - i * seg));
+    for (let i = 0; i < NSP; i++) {
+      const a = pts[Math.max(0, i - 1)], b = pts[Math.min(NSP - 1, i + 1)];
+      const tx = a[0] - b[0], ty = a[1] - b[1], tl = Math.hypot(tx, ty) || 1;
+      const u = i / (NSP - 1), amp = k.wid * .55 * Math.pow(u, 1.6);
+      const wave = Math.sin(2 * Math.PI * k.beats * t / LOOP - u * 5.2);
+      spine[(f * NSP + i) * 2] = pts[i][0] + (-ty / tl) * amp * wave;
+      spine[(f * NSP + i) * 2 + 1] = pts[i][1] + (tx / tl) * amp * wave;
+    }
+  });
+}
+
+// ── lily pads and lotus: pads bob on the surface, three carry flowers, three carry buds
+const PADS = [[.80, .30, .085, 2.1, 1], [.88, .52, .07, 4.0, 0], [.70, .47, .06, .6, 0], [.93, .74, .075, 3.1, 2],
+              [.12, 1.06, .085, 5.3, 0], [.27, 1.20, .06, 1.2, 0], [.86, 1.12, .07, 2.6, 0], [.56, .22, .05, 3.6, 3],
+              [.64, 1.32, .055, .2, 0], [.06, .86, .05, 4.4, 0], [.42, .50, .045, 1.9, 4], [.97, .95, .05, .9, 0]];
+// kind: 0 plain pad, 1/2 open lotus, 3/4 bud
+
+// ── dragonfly: drifts in from the top right, lands on the big lotus, rests, leaves to the left
+const DF = [[0, 1.3, -.10, 0], [8.6, 1.3, -.10, 0], [10.2, .80, .27, 0], [10.8, .805, .285, 1], [15.8, .805, .285, 1], [16.4, .70, .20, 0], [18.6, -.2, .10, 0], [20, -.2, .10, 0]];
+function dragonfly(t) {
+  let i = 0; while (i < DF.length - 2 && t > DF[i + 1][0]) i++;
+  const a = DF[i], b = DF[i + 1], f = Math.min(1, Math.max(0, (t - a[0]) / (b[0] - a[0])));
+  const e = f * f * (3 - 2 * f), x = a[1] + (b[1] - a[1]) * e, y = a[2] + (b[2] - a[2]) * e;
+  const bob = a[3] ? 0 : Math.sin(t * 9) * .006;
+  return [x, y + bob, Math.atan2(b[2] - a[2], b[1] - a[1]), a[3] && b[3] ? 1 : 0];
+}
+
+// ── shaders
+const VS = `#version 300 es
+in vec2 p; void main(){ gl_Position = vec4(p, 0., 1.); }`;
+
+// pass 1: one fragment per grid cell -> colour + dash angle
+const SCENE = `#version 300 es
+precision highp float;
+uniform vec2 uGrid, uCell, uRes; uniform float uT, uDusk, uGold, uAsp;
+uniform vec2 uSpine[${KOI.length * NSP}]; uniform vec4 uKoi[${KOI.length}];   // wid, depth, coat, len
+uniform vec4 uPad[${PADS.length}]; uniform float uPadK[${PADS.length}];
+uniform vec4 uFly;                                                            // x, y, heading, landed
+out vec4 o;
+float h1(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
+  return mix(mix(h1(i), h1(i + vec2(1, 0)), f.x), mix(h1(i + vec2(0, 1)), h1(i + 1.), f.x), f.y); }
+float fbm(vec2 p){ float s = 0., a = .5; for (int i = 0; i < 4; i++){ s += a * vn(p); p *= 2.03; a *= .5; } return s; }
+
+// water: a sum of travelling waves; dashes follow the crests
+float waves(vec2 p){
+  return sin(dot(p, vec2(9., 4.)) - uT * 1.9) * .5 + sin(dot(p, vec2(-5., 11.)) - uT * 1.3) * .35
+       + sin(dot(p, vec2(14., -7.)) + uT * 2.6) * .2 + (fbm(p * 6. + uT * .15) - .5) * .8;
+}
+vec3 sunTint(){ return mix(vec3(1.), vec3(1.18, 1., .72), uGold) * mix(vec3(1.), vec3(.42, .56, .95), uDusk); }
+
+// distance from p to a fish spine: returns (s along body 0..1, signed side distance, segment angle, hit tail)
+vec4 koiHit(int f, vec2 p){
+  float best = 1e9, bs = 0., bd = 0., ba = 0.;
+  float acc = 0., tot = 0.;
+  for (int i = 0; i < ${NSP - 1}; i++) tot += length(uSpine[f * ${NSP} + i + 1] - uSpine[f * ${NSP} + i]);
+  for (int i = 0; i < ${NSP - 1}; i++){
+    vec2 a = uSpine[f * ${NSP} + i], b = uSpine[f * ${NSP} + i + 1], ab = b - a;
+    float L = length(ab), h = clamp(dot(p - a, ab) / (L * L), 0., 1.);
+    vec2 q = a + ab * h; float d = length(p - q);
+    if (d < best){ best = d; bs = (acc + h * L) / tot; bd = sign(ab.x * (p - a).y - ab.y * (p - a).x) * d; ba = atan(-ab.y, -ab.x); }
+    acc += L;
+  }
+  // past the tail: fan out a forked fin
+  vec2 t0 = uSpine[f * ${NSP} + ${NSP - 2}], t1 = uSpine[f * ${NSP} + ${NSP - 1}];
+  vec2 dir = normalize(t1 - t0); float along = dot(p - t1, dir), side = dot(p - t1, vec2(-dir.y, dir.x));
+  float tail = 0.;
+  if (along > 0. && along < uKoi[f].x * 1.5){
+    float k = along / (uKoi[f].x * 1.5), w = uKoi[f].x * (.25 + 1.1 * k);
+    float fork = abs(abs(side) - w * .55) < w * (.55 - .35 * k) ? 1. : 0.;
+    if (abs(side) < w && fork > .5) tail = 1. - k * .5;
+  }
+  return vec4(bs, bd, ba, tail);
+}
+
+void main(){
+  vec2 cell = floor(gl_FragCoord.xy);
+  vec2 px = vec2(cell.x + .5, uGrid.y - cell.y - .5) * uCell;      // y down, in pixels
+  vec2 p = px / uRes.x;                                              // pond units (width = 1)
+  float T = uT;
+  vec3 tint = sunTint();
+
+  // floor: deep green silt with pebbles
+  float n = fbm(p * 5.), peb = smoothstep(.55, .75, vn(p * 38.)) * .35;
+  vec3 col = mix(vec3(.05, .22, .17), vec3(.10, .36, .26), n) + vec3(.06, .08, .04) * peb;
+  // sun through the willow: soft bright patches, drifting
+  float dapple = smoothstep(.48, .8, fbm(p * 3.2 + vec2(T * .03, -T * .02))) * (1.2 - p.y * .7);
+  // caustics: a crossed sine net that crawls
+  float ca = pow(abs(sin(p.x * 34. + sin(p.y * 21. + T * 1.4) * 1.6 + T)), 6.) + pow(abs(sin(p.y * 29. + sin(p.x * 17. - T * 1.1) * 1.8 - T * .8)), 6.);
+  col += vec3(.45, .7, .38) * dapple * (1. - uDusk) + vec3(.25, .4, .3) * ca * .22 * (.4 + dapple) * (1. - uDusk * .8);
+  float e = .004; vec2 g = vec2(waves(p + vec2(e, 0)) - waves(p - vec2(e, 0)), waves(p + vec2(0, e)) - waves(p - vec2(0, e)));
+  float ang = atan(g.y, g.x) + 1.5708;
+
+  // pad shadows on the floor (sun from the upper left)
+  vec2 sh = vec2(-.018, -.022);
+  for (int i = 0; i < ${PADS.length}; i++){
+    vec4 P = uPad[i]; vec2 c = P.xy + vec2(sin(T * .6 + float(i)), cos(T * .5 + float(i) * 1.7)) * .003;
+    if (length(p + sh - c) < P.z) col *= .55;
+  }
+  // koi: deepest first; deep fish fade toward the water colour
+  for (int f = ${KOI.length - 1}; f >= 0; f--){
+    vec4 K = uKoi[f];
+    // shadow on the floor, further offset for shallow fish
+    vec4 sk = koiHit(f, p + sh * (1.6 - K.y));
+    float sw = K.x * (sk.x < .15 ? sqrt(sk.x / .15) : 1.) * (1. - .8 * smoothstep(.3, 1., sk.x));
+    if (abs(sk.y) < sw || sk.w > 0.) col *= mix(.62, .85, K.y);
+    vec4 kh = koiHit(f, p);
+    float s = kh.x, w = K.x * (s < .15 ? sqrt(s / .15) : 1.) * (1. - .8 * smoothstep(.3, 1., s));
+    float fin = (abs(s - .3) < .07 && abs(kh.y) > w && abs(kh.y) < w + K.x * .7) ? 1. : 0.;
+    if (abs(kh.y) < w || kh.w > 0. || fin > 0.){
+      float side = clamp(kh.y / max(w, 1e-4), -1., 1.), sx = s * 7. + K.z * 3.1;
+      float spot = smoothstep(.45, .6, vn(vec2(sx, side * 1.3 + K.z * 5.)));
+      vec3 body;
+      if (K.z < .5)      body = mix(vec3(.95, .93, .88), vec3(.95, .35, .14), spot);                 // white with red
+      else if (K.z < 1.5) body = mix(vec3(1., .72, .2), vec3(1., .85, .45), spot * .6);               // gold
+      else if (K.z < 2.5) body = mix(vec3(.78, .8, .82), vec3(.95, .96, .97), spot);                  // platinum
+      else               body = mix(vec3(.12, .12, .14), vec3(.9, .4, .15), spot * .7);              // black with red
+      body *= 1.05 - side * side * .45 + .15 * (1. - s);
+      if (kh.w > 0. || fin > 0.) body = mix(body, col, .45);                                         // fins are see-through
+      body = mix(body, col * 1.2, K.y * .65);
+      col = body; ang = kh.z + .55 * sign(kh.y) * (kh.w > 0. ? 0. : 1.);
+    }
+  }
+  // glints on the surface
+  float gl = step(.985, h1(floor(px / 9.) + floor(T * 3.))) * (dapple + .2);
+  col += vec3(1., .95, .8) * gl * (1. - uDusk);
+
+  // lily pads and lotus
+  for (int i = 0; i < ${PADS.length}; i++){
+    vec4 P = uPad[i]; float kind = uPadK[i];
+    vec2 c = P.xy + vec2(sin(T * .6 + float(i)), cos(T * .5 + float(i) * 1.7)) * .003;
+    vec2 d = p - c; float r = length(d), a = atan(d.y, d.x);
+    float notch = abs(mod(a - P.w + 3.14159, 6.28318) - 3.14159);
+    if (r < P.z && !(notch < .22 && r > P.z * .1)){
+      float vein = abs(sin(a * 9. + P.w)) ;
+      vec3 pad = mix(vec3(.2, .45, .16), vec3(.42, .72, .3), .5 + .5 * sin(a * 2. + P.w)) * (.85 + .25 * (1. - r / P.z));
+      pad *= r > P.z * .9 ? .7 : 1.;
+      col = pad * (.9 + .12 * vein); ang = a;
+    }
+    if (kind > .5 && kind < 2.5){                                   // open lotus
+      vec2 fc = c + vec2(.01, -.012); vec2 fd = p - fc; float fr = length(fd), fa = atan(fd.y, fd.x);
+      float R = P.z * .85, petal = R * (.45 + .55 * pow(abs(cos(fa * 4. + P.w)), .7)), inner = R * .6 * (.5 + .5 * pow(abs(cos(fa * 4. + P.w + .4)), .7));
+      if (fr < petal){ col = mix(vec3(.6, .12, .3), vec3(.95, .45, .6), fr < inner ? .7 : .2) * (1.1 - fr / petal * .4); ang = fa; }
+      if (fr < R * .17){ col = vec3(1., .82, .25); ang = fa + 1.57; }
+    } else if (kind > 2.5){                                         // closed bud
+      vec2 fc = c + vec2(-.012, .01); float fr = length(p - fc);
+      if (fr < P.z * .35){ col = mix(vec3(.55, .08, .2), vec3(.85, .3, .45), 1. - fr / (P.z * .35)); ang = atan(p.y - fc.y, p.x - fc.x); }
+    }
+  }
+
+  // dragonfly
+  if (uFly.x > -.1 && uFly.x < 1.1){
+    vec2 d = p - uFly.xy; float ca2 = cos(-uFly.z), sa2 = sin(-uFly.z);
+    vec2 q = vec2(d.x * ca2 - d.y * sa2, d.x * sa2 + d.y * ca2);
+    float flap = uFly.w > .5 ? 1. : .55 + .45 * sin(T * 70.);
+    float body = (abs(q.y) < .0045 && q.x > -.032 && q.x < .012) ? 1. : 0.;
+    float wing = 0.;
+    for (int k = 0; k < 2; k++){
+      float wx = k == 0 ? .002 : -.008;
+      vec2 wq = vec2(q.x - wx, abs(q.y) - .02 * flap);
+      if (length(wq / vec2(.009, .019 * flap + .002)) < 1.) wing = 1.;
+    }
+    if (wing > 0.){ col = mix(col, vec3(.75, .9, 1.), .55); ang = uFly.z + 1.57; }
+    if (body > 0.){ col = vec3(.1, .45, .85); ang = uFly.z; }
+  }
+
+  // willow strands hanging into the top of the frame
+  for (int i = 0; i < 26; i++){
+    float fi = float(i), x0 = (fi + h1(vec2(fi, 3.)) * .8) / 26., L = .08 + .5 * h1(vec2(fi, 7.)) * smoothstep(.9, .1, x0);
+    if (p.y > L) continue;
+    float sway = sin(T * 1.1 + fi * 1.7) * .012 * pow(p.y / L, 1.4);
+    float dx = p.x - x0 - sway;
+    if (abs(dx) < .006 && h1(vec2(fi, floor(p.y * 70.))) > .22){
+      float leaf = step(.45, h1(vec2(fi, floor(p.y * 90.))));
+      col = mix(vec3(.45, .55, .12), vec3(.95, .85, .3), leaf * (.6 + .4 * (1. - uDusk))) * (.8 + .4 * (1. - p.y / L));
+      ang = 1.5708 + sway * 3.;
+    }
+  }
+  // dusk: fireflies drift above the water
+  for (int i = 0; i < 14; i++){
+    float fi = float(i); vec2 c = vec2(h1(vec2(fi, 1.)), h1(vec2(fi, 2.)) * uAsp) + vec2(sin(T * .4 + fi), cos(T * .33 + fi * 2.)) * .03;
+    float b = smoothstep(.012, 0., length(p - c)) * uDusk * (.6 + .4 * sin(T * 3. + fi * 4.));
+    col += vec3(1., .85, .45) * b * 2.;
+  }
+  col *= tint;
+  o = vec4(col, fract(ang / 3.14159265));                          // angle packed into alpha (mod pi)
+}`;
+
+// pass 2: draw one short dash per cell, tilted by the packed angle
+const DASH = `#version 300 es
+precision highp float;
+uniform sampler2D tCells; uniform vec2 uGrid, uCell, uRes; out vec4 o;
+void main(){
+  vec2 px = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
+  vec2 cell = floor(px / uCell), f = px - (cell + .5) * uCell;
+  vec4 c = texture(tCells, (vec2(cell.x, uGrid.y - 1. - cell.y) + .5) / uGrid);
+  float a = c.a * 3.14159265; vec2 dir = vec2(cos(a), sin(a));
+  float L = mix(uCell.x, uCell.y, abs(dir.y)) * .36;
+  float t = clamp(dot(f, dir), -L, L), d = length(f - dir * t);
+  float dash = smoothstep(2.1, 1.1, d);
+  vec3 col = c.rgb * (.2 + 1.25 * dash);
+  col = pow(col, vec3(.9));
+  o = vec4(col, 1.);
+}`;
+
+function prog(fs) {
+  const p = gl.createProgram();
+  for (const [t, s] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, fs]]) {
+    const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+    gl.attachShader(p, sh);
+  }
+  gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  return p;
+}
+const pScene = prog(SCENE), pDash = prog(DASH);
+const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+for (const p of [pScene, pDash]) { const l = gl.getAttribLocation(p, 'p'); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, 2, gl.FLOAT, false, 0, 0); }
+const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, COLS, ROWS, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+const U = (p, n) => gl.getUniformLocation(p, n);
+
+// ── compositing: light cycle (day, golden hour, dusk, back to day) then the two passes
+function lightAt(t) {
+  const ph = t / LOOP, sm = (a, b, x) => { const k = Math.min(1, Math.max(0, (x - a) / (b - a))); return k * k * (3 - 2 * k); };
+  const dusk = sm(.42, .68, ph) * (1 - sm(.84, 1, ph));
+  const gold = Math.exp(-Math.pow((ph - .4) / .12, 2)) * (1 - dusk);
+  return { dusk, gold };
+}
+function render(t) {
+  updateKoi(t);
+  const L = lightAt(t), fly = dragonfly(t);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.viewport(0, 0, COLS, ROWS); gl.useProgram(pScene);
+  gl.uniform2f(U(pScene, 'uGrid'), COLS, ROWS); gl.uniform2f(U(pScene, 'uCell'), CW, CH); gl.uniform2f(U(pScene, 'uRes'), W, PH);
+  gl.uniform1f(U(pScene, 'uT'), t); gl.uniform1f(U(pScene, 'uDusk'), L.dusk); gl.uniform1f(U(pScene, 'uGold'), L.gold); gl.uniform1f(U(pScene, 'uAsp'), ASP);
+  gl.uniform2fv(U(pScene, 'uSpine'), spine);
+  gl.uniform4fv(U(pScene, 'uKoi'), KOI.flatMap(k => [k.wid, k.depth, k.coat, k.len]));
+  gl.uniform4fv(U(pScene, 'uPad'), PADS.flatMap(p => [p[0], p[1] * ASP / 1.3, p[2], p[3]]));
+  gl.uniform1fv(U(pScene, 'uPadK'), PADS.map(p => p[4]));
+  gl.uniform4f(U(pScene, 'uFly'), fly[0], fly[1], fly[2], fly[3]);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, PH); gl.useProgram(pDash);
+  gl.uniform1i(U(pDash, 'tCells'), 0); gl.uniform2f(U(pDash, 'uGrid'), COLS, ROWS); gl.uniform2f(U(pDash, 'uCell'), CW, CH); gl.uniform2f(U(pDash, 'uRes'), W, PH);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  drawPanel(t);
+}
+
+// ── code panel: this file's own source, scrolling to the part that drives what is on screen
+let SRC = [];
+const SECTIONS = [[0, '// water: a sum of travelling waves'], [4, '// ── koi: each fish follows'], [8.5, '// ── lily pads and lotus'],
+                  [12, '// ── dragonfly: drifts in'], [16, '// pass 2: draw one short dash']];
+const KW = /\b(const|let|for|if|else|return|function|float|vec2|vec3|vec4|uniform|void|int|in|out)\b/g;
+function tokens(line) {
+  const out = []; const cm = line.indexOf('//');
+  const code = cm >= 0 ? line.slice(0, cm) : line, comment = cm >= 0 ? line.slice(cm) : '';
+  const re = /(\b(?:const|let|for|if|else|return|function|float|vec2|vec3|vec4|uniform|void|int|in|out|new)\b)|(\b\d*\.?\d+(?:e-?\d+)?\b)|('[^']*'|`[^`]*`)|([A-Za-z_]\w*(?=\())/g;
+  let last = 0, m;
+  while ((m = re.exec(code))) {
+    if (m.index > last) out.push([code.slice(last, m.index), '#c9cfdc']);
+    out.push([m[0], m[1] ? '#c792ea' : m[2] ? '#f2a65a' : m[3] ? '#9ccc65' : '#82aaff']);
+    last = m.index + m[0].length;
+  }
+  if (last < code.length) out.push([code.slice(last), '#c9cfdc']);
+  if (comment) out.push([comment, '#6b7590']);
+  return out;
+}
+const FONT = Math.round(W / 43), LHP = Math.round(FONT * 1.5), TOP = Math.round(PANEL * .14);
+let scrollY = 0;
+function cursorLine(t) {
+  let si = 0; while (si < SECTIONS.length - 1 && t >= SECTIONS[si + 1][0]) si++;
+  const start = SRC.findIndex(l => l.includes(SECTIONS[si][1]));
+  const end = si < SECTIONS.length - 1 ? SECTIONS[si + 1][0] : LOOP;
+  return start + Math.floor((t - SECTIONS[si][0]) / (end - SECTIONS[si][0]) * 7);
+}
+function easeScroll(t) { if (SRC.length) scrollY += ((cursorLine(t) - 3) * LHP - scrollY) * .16; }
+function drawPanel(t) {
+  const c = ui; c.fillStyle = '#0d0f14'; c.fillRect(0, 0, W, PANEL);
+  c.fillStyle = '#161a22'; c.fillRect(0, 0, W, TOP);
+  c.fillStyle = '#0d0f14'; c.fillRect(FONT * .8, TOP * .22, FONT * 12, TOP * .78);
+  c.font = `${Math.round(FONT * .85)}px Consolas, "JetBrains Mono", monospace`; c.textBaseline = 'middle';
+  c.fillStyle = '#9aa3b5'; c.fillText('●', FONT * 1.3, TOP * .62); c.fillStyle = '#e6e9f0'; c.fillText('koi-pond.html', FONT * 2.4, TOP * .62);
+  c.fillStyle = '#6b7590'; c.textAlign = 'right'; c.fillText('tuvish', W - FONT, TOP * .62); c.textAlign = 'left';
+  if (!SRC.length) return;
+  let si = 0; while (si < SECTIONS.length - 1 && t >= SECTIONS[si + 1][0]) si++;
+  const start = SRC.findIndex(l => l.includes(SECTIONS[si][1]));
+  const end = si < SECTIONS.length - 1 ? SECTIONS[si + 1][0] : LOOP, k = (t - SECTIONS[si][0]) / (end - SECTIONS[si][0]);
+  const cur = start + Math.floor(k * 7);                       // the highlighted line walks through the section
+  if (!REC) easeScroll(t);
+  c.save(); c.beginPath(); c.rect(0, TOP, W, PANEL - TOP); c.clip();
+  c.font = `${FONT}px Consolas, "JetBrains Mono", monospace`;
+  const first = Math.max(0, Math.floor(scrollY / LHP) - 1);
+  for (let i = first; i < first + Math.ceil((PANEL - TOP) / LHP) + 2 && i < SRC.length; i++) {
+    const y = TOP + LHP * .75 + i * LHP - scrollY;
+    if (i === cur) { c.fillStyle = '#1b2030'; c.fillRect(0, y - LHP / 2, W, LHP); c.fillStyle = '#7f8bff'; c.fillRect(0, y - LHP / 2, 3, LHP); }
+    c.fillStyle = i === cur ? '#c9cfdc' : '#454c5e'; c.textAlign = 'right'; c.fillText(String(i + 1), FONT * 3, y); c.textAlign = 'left';
+    let x = FONT * 3.8;
+    for (const [s, col] of tokens(SRC[i].replace(/\t/g, '  '))) { c.fillStyle = col; c.fillText(s, x, y); x += c.measureText(s).width; }
+  }
+  c.restore();
+  const gr = c.createLinearGradient(0, PANEL - LHP * 1.5, 0, PANEL); gr.addColorStop(0, 'rgba(13,15,20,0)'); gr.addColorStop(1, 'rgba(13,15,20,1)');
+  c.fillStyle = gr; c.fillRect(0, PANEL - LHP * 1.5, W, LHP * 1.5);
+}
+
+// ── run
+let T = 0;
+fetch(location.href.split('?')[0]).then(r => r.text()).then(s => { SRC = s.split('\n'); render(T); if (REC) window.__rec.ready = true; });
+if (REC) {
+  const comp = document.createElement('canvas'); comp.width = W; comp.height = H; const cx = comp.getContext('2d');
+  window.__rec = {
+    ready: false,
+    step(n = 1) { for (let i = 0; i < n; i++) { T += 1 / 30; easeScroll(T % LOOP); } render(T % LOOP); return true; },
+    shot(q = .95) { cx.drawImage(cvG, 0, 0); cx.drawImage(cvU, 0, PH); return comp.toDataURL('image/jpeg', q).split(',')[1]; },
+  };
+} else {
+  let last = performance.now();
+  (function loop(now) { T += Math.min(.05, (now - last) / 1000); last = now; render(T % LOOP); requestAnimationFrame(loop); })(last);
+}
+</script>
+</body>
+</html>
