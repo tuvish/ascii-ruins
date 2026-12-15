@@ -24,7 +24,7 @@ import { Reflector } from 'three/addons/objects/Reflector.js';
 const Q = new URLSearchParams(location.search);
 const REC = Q.has('rec');
 const W0 = REC ? +Q.get('w') || 720 : innerWidth, H0 = REC ? +Q.get('h') || 1280 : innerHeight;
-const DPR = REC ? 1 : Math.min(devicePixelRatio, 2);
+const DPR = REC ? (Number(Q.get('dpr')) || 1) : Math.min(devicePixelRatio, 2);
 const CW = (Number(Q.get('cell')) || 8) * DPR;                 // glyph cell width, device px
 const CH = CW * 1.5;                                          // monospace cells are taller than wide
 let ZOOM = Number(Q.get('zoom')) || .95;
@@ -813,11 +813,11 @@ function render() {
 
 if (REC) {
   // fixed-step capture: __rec.step(n) advances n frames at 30 fps, __rec.shot() returns a jpeg of canvas + HUD
-  const comp = document.createElement('canvas'); comp.width = W0; comp.height = H0; const cx = comp.getContext('2d');
+  const comp = document.createElement('canvas'); comp.width = W0 * DPR; comp.height = H0 * DPR; const cx = comp.getContext('2d');
   window.__rec = {
     ready: false,
     step(n = 1) { for (let i = 0; i < n; i++) step(1 / 30); render(); return true; },
-    shot(q = .93) { cx.drawImage(renderer.domElement, 0, 0, W0, H0); cx.drawImage(ui, 0, 0, W0, H0); return comp.toDataURL('image/jpeg', q).split(',')[1]; },
+    shot(q = .93) { cx.drawImage(renderer.domElement, 0, 0, comp.width, comp.height); cx.drawImage(ui, 0, 0, comp.width, comp.height); return comp.toDataURL('image/jpeg', q).split(',')[1]; },
   };
   const wait = () => anim ? (step(1 / 30), render(), window.__rec.ready = true) : setTimeout(wait, 100);
   wait();
