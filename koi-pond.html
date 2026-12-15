@@ -351,14 +351,18 @@ function tokens(line) {
   return out;
 }
 const FONT = Math.round(W / 43), LHP = Math.round(FONT * 1.5), TOP = Math.round(PANEL * .14);
-let scrollY = 0;
+let scrollY = null;
 function cursorLine(t) {
   let si = 0; while (si < SECTIONS.length - 1 && t >= SECTIONS[si + 1][0]) si++;
   const start = SRC.findIndex(l => l.includes(SECTIONS[si][1]));
   const end = si < SECTIONS.length - 1 ? SECTIONS[si + 1][0] : LOOP;
   return start + Math.floor((t - SECTIONS[si][0]) / (end - SECTIONS[si][0]) * 7);
 }
-function easeScroll(t) { if (SRC.length) scrollY += ((cursorLine(t) - 3) * LHP - scrollY) * .16; }
+function easeScroll(t) {
+  if (!SRC.length) return;
+  const want = (cursorLine(t) - 3) * LHP;
+  scrollY = scrollY === null ? want : scrollY + (want - scrollY) * .16;   // first frame lands in place
+}
 function drawPanel(t) {
   const c = ui; c.fillStyle = '#0d0f14'; c.fillRect(0, 0, W, PANEL);
   c.fillStyle = '#161a22'; c.fillRect(0, 0, W, TOP);
