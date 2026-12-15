@@ -42,3 +42,17 @@ Controls: WASD / arrow keys to walk; autopilot resumes after 2.5 s idle. Click o
 - Fox model: Khronos glTF Sample Assets, CC0 / CC-BY 4.0 (see `models/Fox-LICENSE.md`).
 - Soldier model: loaded at runtime from the three.js examples (`examples/models/gltf/Soldier.glb`); not included in this repo.
 - Knight model: "LowPoly Animated Knight" by Quaternius, CC0.
+
+## Rain at the Gate (`rain-gate.html`)
+
+[![Rain at the Gate](media/rain-gate-still.jpg)](media/rain-gate-preview.mp4)
+
+Preview clip: [`media/rain-gate-preview.mp4`](media/rain-gate-preview.mp4) (22 s, 480p).
+
+A second scene: a ruined gate wall at night in the rain. Each surface picks its own glyph family (walls are letters,
+water is dashes, foliage is `Q0@o`), while grass and rain are drawn as thin wind-bent strokes. A wall torch warms the
+letters around it, the pond mirrors the hero and the moon, and splashes pop as `o` glyphs.
+
+- Live: `rain-gate.html` (WASD to walk, wheel to zoom, click for sound). `?name=...` sets the name tag.
+- Film: `node tools/film.mjs --seconds 22 --out out/rain-gate.mp4` (needs Node 22+, ffmpeg, Chrome, and
+  `~/pixel-splats/tools/chrome.mjs`).
