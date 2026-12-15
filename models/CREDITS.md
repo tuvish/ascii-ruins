@@ -1,0 +1,3 @@
+- Knight.glb: "LowPoly Animated Knight" by Quaternius, CC0 1.0 (https://opengameart.org/content/lowpoly-animated-knight). Converted from FBX to glTF with Blender, Helmet1 parented to the Head bone.
+- Fox.glb: Khronos glTF-Sample-Assets "Fox", CC0 / CC-BY 4.0 (model by PixelMannen, rig and animation by tomkranis, glTF by @AsoboStudio and @scurest). See Fox-LICENSE.md.
+- Soldier.glb (main scene hero): not in this repo; loaded at runtime from the three.js examples via jsDelivr.
